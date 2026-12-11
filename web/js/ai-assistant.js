@@ -149,6 +149,9 @@ const state = {
   agentHistory: [],
   isSending: false,
   abortController: null,
+  userScrolledUp: false,
+  lastKnownScrollTop: 0,
+  isProgrammaticScroll: false,
   mountedRoot: null,
   titleEl: null,
   wfBadgeEl: null,
@@ -267,6 +270,8 @@ async function loadConversation(convId) {
       state.currentConvTitle = data.conversation.title || "新对话";
       state.messages = Array.isArray(data.conversation.messages) ? data.conversation.messages : [];
       state.agentHistory = Array.isArray(data.conversation.agent_history) ? data.conversation.agent_history : [];
+      state.userScrolledUp = false;
+      state.lastKnownScrollTop = 0;
       updateHeaderTitle();
       renderHistoryList();
       renderMessages();
@@ -363,6 +368,8 @@ function startNewConversation() {
   state.currentConvTitle = "新对话";
   state.messages = [];
   state.agentHistory = [];
+  state.userScrolledUp = false;
+  state.lastKnownScrollTop = 0;
   updateHeaderTitle();
   renderHistoryList();
   renderMessages();
@@ -845,9 +852,28 @@ function createActivityElement(msg) {
   return act;
 }
 
-function renderMessages() {
+function shouldAutoScroll(el) {
+  if (!el || state.userScrolledUp) return false;
+  const distFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop;
+  return distFromBottom <= 80;
+}
+
+function scrollToBottomProgrammatically(el) {
+  if (!el) return;
+  state.isProgrammaticScroll = true;
+  el.scrollTop = el.scrollHeight;
+  state.lastKnownScrollTop = el.scrollTop;
+  requestAnimationFrame(() => {
+    state.isProgrammaticScroll = false;
+  });
+}
+
+function renderMessages(forceScrollBottom = false) {
   const container = state.messagesEl;
   if (!container) return;
+
+  const prevScrollTop = container.scrollTop;
+  const autoScroll = forceScrollBottom || shouldAutoScroll(container);
 
   container.innerHTML = "";
   if (state.messages.length === 0) {
@@ -962,10 +988,22 @@ function renderMessages() {
     container.appendChild(item);
   });
 
-  container.scrollTop = container.scrollHeight;
+  if (autoScroll) {
+    scrollToBottomProgrammatically(container);
+  } else {
+    state.isProgrammaticScroll = true;
+    container.scrollTop = prevScrollTop;
+    state.lastKnownScrollTop = container.scrollTop;
+    requestAnimationFrame(() => {
+      state.isProgrammaticScroll = false;
+    });
+  }
 }
 
 function updateStreamingMessageDOM(msg) {
+  const el = state.messagesEl;
+  const autoScroll = shouldAutoScroll(el);
+
   if (msg._textEl) {
     setMessageTextContent(msg, msg._textEl);
   }
@@ -974,8 +1012,8 @@ function updateStreamingMessageDOM(msg) {
     msg._actContainer.replaceWith(nextAct);
     msg._actContainer = nextAct;
   }
-  if (state.messagesEl) {
-    state.messagesEl.scrollTop = state.messagesEl.scrollHeight;
+  if (autoScroll && el) {
+    scrollToBottomProgrammatically(el);
   }
 }
 
@@ -1083,8 +1121,9 @@ async function handleSend() {
   };
   state.messages.push(streamingMsg);
   state.isSending = true;
+  state.userScrolledUp = false;
   state.abortController = new AbortController();
-  renderMessages();
+  renderMessages(true);
   updateComposerState();
 
   let streamedText = "";
@@ -1925,6 +1964,16 @@ function mountPanel(container) {
   state.searchInputEl = root.querySelector("#aia-history-search");
   state.historyListEl = root.querySelector("#aia-history-list");
   state.messagesEl = root.querySelector("#aia-messages");
+  state.messagesEl.addEventListener("scroll", () => {
+    if (state.isProgrammaticScroll) return;
+    const curTop = state.messagesEl.scrollTop;
+    if (curTop < state.lastKnownScrollTop - 1) {
+      state.userScrolledUp = true;
+    } else if (curTop > state.lastKnownScrollTop + 1) {
+      state.userScrolledUp = false;
+    }
+    state.lastKnownScrollTop = curTop;
+  });
   state.composerCardEl = root.querySelector("#aia-composer-card");
   state.pendingImagesEl = root.querySelector("#aia-pending-images");
   state.fileInputEl = root.querySelector("#aia-file-input");
