@@ -141,7 +141,6 @@ const state = {
   currentConvId: null,
   currentConvTitle: "新对话",
   railCollapsed: localStorage.getItem("aia_rail_collapsed") === "1",
-  wideMode: localStorage.getItem("aia_wide_mode") === "1",
   searchOpen: false,
   historyFilter: "",
   historyBackendError: "",
@@ -163,7 +162,6 @@ const state = {
   modelSelectEl: null,
   textareaEl: null,
   sendBtnEl: null,
-  wideBtnEl: null,
   hostPanelEl: null,
   prevHostFlexBasis: null,
   prevHostMaxWidth: null,
@@ -191,10 +189,7 @@ function applyHostPanelWidth() {
   const panel = state.hostPanelEl;
   if (!panel) return;
   const maxAllowed = Math.max(420, Math.floor(window.innerWidth * 0.78));
-  let targetPx = state.wideMode ? 960 : 760;
-  if (state.railCollapsed && !state.wideMode) {
-    targetPx = 540;
-  }
+  const targetPx = state.railCollapsed ? 540 : 760;
   const finalPx = Math.min(targetPx, maxAllowed);
   panel.style.flexBasis = `${finalPx}px`;
   panel.style.maxWidth = `${maxAllowed}px`;
@@ -230,24 +225,12 @@ function getTimeGroupLabel(ts) {
 function syncLayoutClasses() {
   if (state.mountedRoot) {
     state.mountedRoot.classList.toggle("rail-collapsed", state.railCollapsed);
-    state.mountedRoot.classList.toggle("wide-mode", state.wideMode);
-  }
-  if (state.wideBtnEl) {
-    state.wideBtnEl.classList.toggle("active", state.wideMode);
-    state.wideBtnEl.title = state.wideMode ? "恢复标准宽度" : "加宽聊天区域";
   }
 }
 
 function toggleRail(collapsed) {
   state.railCollapsed = typeof collapsed === "boolean" ? collapsed : !state.railCollapsed;
   localStorage.setItem("aia_rail_collapsed", state.railCollapsed ? "1" : "0");
-  syncLayoutClasses();
-  applyHostPanelWidth();
-}
-
-function toggleWideMode() {
-  state.wideMode = !state.wideMode;
-  localStorage.setItem("aia_wide_mode", state.wideMode ? "1" : "0");
   syncLayoutClasses();
   applyHostPanelWidth();
 }
@@ -1701,7 +1684,6 @@ function mountPanel(container) {
           </div>
         </div>
         <div class="aia-header-actions">
-          <button class="aia-icon-btn" id="aia-wide-btn" title="加宽聊天区域">⇔</button>
           <button class="aia-icon-btn" id="aia-settings-btn" title="设置">⚙</button>
         </div>
       </div>
@@ -1760,7 +1742,6 @@ function mountPanel(container) {
   state.modelSelectEl = root.querySelector("#aia-model-select");
   state.textareaEl = root.querySelector("#aia-textarea");
   state.sendBtnEl = root.querySelector("#aia-send-btn");
-  state.wideBtnEl = root.querySelector("#aia-wide-btn");
 
   root.querySelector("#aia-attach-btn").onclick = () => {
     if (!state.isSending && state.fileInputEl) {
@@ -1808,7 +1789,6 @@ function mountPanel(container) {
 
   root.querySelector("#aia-collapse-rail-btn").onclick = () => toggleRail(true);
   root.querySelector("#aia-expand-rail-btn").onclick = () => toggleRail(false);
-  state.wideBtnEl.onclick = toggleWideMode;
 
   root.querySelector("#aia-search-toggle-btn").onclick = () => {
     state.searchOpen = !state.searchOpen;
@@ -1881,7 +1861,6 @@ function unmountPanel() {
   state.modelSelectEl = null;
   state.textareaEl = null;
   state.sendBtnEl = null;
-  state.wideBtnEl = null;
 }
 
 app.registerExtension({
