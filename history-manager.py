@@ -45,10 +45,12 @@ class HistoryManager:
         title: str = "新对话",
         workflow_name: str = "",
         messages: Optional[List[Dict[str, Any]]] = None,
+        agent_history: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         now = int(time.time() * 1000)
         conv_id = f"conv-{uuid.uuid4().hex[:10]}"
         msg_list = messages if isinstance(messages, list) else []
+        ah_list = agent_history if isinstance(agent_history, list) else []
 
         meta = {
             "id": conv_id,
@@ -59,7 +61,7 @@ class HistoryManager:
             "message_count": len(msg_list),
         }
 
-        conv_data = {**meta, "messages": msg_list}
+        conv_data = {**meta, "messages": msg_list, "agent_history": ah_list}
         self._conv_file(conv_id).write_text(
             json.dumps(conv_data, ensure_ascii=False),
             encoding="utf-8",
@@ -88,6 +90,7 @@ class HistoryManager:
         title: Optional[str] = None,
         workflow_name: Optional[str] = None,
         messages: Optional[List[Dict[str, Any]]] = None,
+        agent_history: Optional[List[Dict[str, Any]]] = None,
     ) -> Optional[Dict[str, Any]]:
         existing = self.get_conversation(conv_id)
         now = int(time.time() * 1000)
@@ -101,6 +104,7 @@ class HistoryManager:
                 "updated_at": now,
                 "message_count": 0,
                 "messages": [],
+                "agent_history": [],
             }
 
         if title is not None and str(title).strip():
@@ -110,6 +114,8 @@ class HistoryManager:
         if messages is not None and isinstance(messages, list):
             existing["messages"] = messages
             existing["message_count"] = len(messages)
+        if agent_history is not None and isinstance(agent_history, list):
+            existing["agent_history"] = agent_history
         existing["updated_at"] = now
 
         self._conv_file(conv_id).write_text(

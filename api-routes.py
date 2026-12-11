@@ -98,6 +98,7 @@ def register_api_routes(app: web.Application, config_manager, history_manager, c
             title=body.get("title", "新对话"),
             workflow_name=body.get("workflow_name", ""),
             messages=body.get("messages"),
+            agent_history=body.get("agent_history"),
         )
         return web.json_response({"success": True, "conversation": conv})
 
@@ -121,6 +122,7 @@ def register_api_routes(app: web.Application, config_manager, history_manager, c
             title=body.get("title"),
             workflow_name=body.get("workflow_name"),
             messages=body.get("messages"),
+            agent_history=body.get("agent_history"),
         )
         return web.json_response({"success": True, "conversation": conv})
 
@@ -294,6 +296,69 @@ def register_api_routes(app: web.Application, config_manager, history_manager, c
         body = await request.json()
         res = comfy_inspector.validate_workflow(body.get("workflow"), body.get("original_workflow"))
         return web.json_response(res)
+
+    @routes.post("/ai-assistant/tools/list-plugin-files")
+    async def api_list_plugin_files(request: web.Request) -> web.Response:
+        if not comfy_inspector:
+            return web.json_response({"error": "comfy_inspector not available"}, status=500)
+        body = await request.json()
+        res = comfy_inspector.list_plugin_files(
+            plugin=str(body.get("plugin") or ""),
+            subdir=str(body.get("subdir") or ""),
+            limit=int(body.get("limit") or 60),
+        )
+        return web.json_response(res)
+
+    @routes.post("/ai-assistant/tools/read-plugin-file")
+    async def api_read_plugin_file(request: web.Request) -> web.Response:
+        if not comfy_inspector:
+            return web.json_response({"error": "comfy_inspector not available"}, status=500)
+        body = await request.json()
+        res = comfy_inspector.read_plugin_file(
+            plugin=str(body.get("plugin") or ""),
+            file_path=str(body.get("file_path") or ""),
+            start_line=int(body.get("start_line") or 1),
+            end_line=int(body.get("end_line") or 120),
+        )
+        return web.json_response(res)
+
+    @routes.post("/ai-assistant/tools/fetch-webpage")
+    async def api_fetch_webpage(request: web.Request) -> web.Response:
+        if not comfy_inspector:
+            return web.json_response({"error": "comfy_inspector not available"}, status=500)
+        body = await request.json()
+        url = str(body.get("url") or "").strip()
+        offset = max(0, int(body.get("offset") or 0))
+        limit = max(500, min(12000, int(body.get("limit") or 10000)))
+
+        err = comfy_inspector.validate_public_url(url)
+        if err:
+            return web.json_response({"error": err})
+
+        try:
+            headers = {"User-Agent": "ComfyUI-AI-Assistant/1.0"}
+            async with ClientSession(timeout=ClientTimeout(total=20)) as session:
+                async with session.get(url, headers=headers, allow_redirects=True) as resp:
+                    if resp.status >= 400:
+                        return web.json_response({"error": f"网页返回 HTTP {resp.status}"})
+                    final_err = comfy_inspector.validate_public_url(str(resp.url))
+                    if final_err:
+                        return web.json_response({"error": final_err})
+                    raw_bytes = await resp.content.read(512 * 1024)
+                    raw_text = raw_bytes.decode("utf-8", errors="replace")
+                    cleaned = comfy_inspector.html_to_clean_text(raw_text, resp.content_type)
+                    total_len = len(cleaned)
+                    chunk = cleaned[offset : offset + limit]
+                    return web.json_response({
+                        "url": str(resp.url),
+                        "total_length": total_len,
+                        "offset": offset,
+                        "returned_length": len(chunk),
+                        "has_more": (offset + len(chunk)) < total_len,
+                        "content": chunk,
+                    })
+        except Exception as exc:
+            return web.json_response({"error": f"抓取网页失败: {exc}"})
 
     @routes.route("*", "/ai-assistant/proxy/{config_id}/{tail:.*}")
     async def proxy_openai(request: web.Request) -> web.StreamResponse:

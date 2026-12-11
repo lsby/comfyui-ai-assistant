@@ -146,6 +146,7 @@ const state = {
   historyBackendError: "",
   pendingImages: [],
   messages: [],
+  agentHistory: [],
   isSending: false,
   abortController: null,
   mountedRoot: null,
@@ -265,6 +266,7 @@ async function loadConversation(convId) {
       state.currentConvId = data.conversation.id;
       state.currentConvTitle = data.conversation.title || "新对话";
       state.messages = Array.isArray(data.conversation.messages) ? data.conversation.messages : [];
+      state.agentHistory = Array.isArray(data.conversation.agent_history) ? data.conversation.agent_history : [];
       updateHeaderTitle();
       renderHistoryList();
       renderMessages();
@@ -302,6 +304,7 @@ async function saveCurrentConversation() {
           title: state.currentConvTitle,
           workflow_name: cleanName,
           messages: cleanMessages,
+          agent_history: state.agentHistory,
         }),
       });
       if (!resp.ok) {
@@ -333,6 +336,7 @@ async function saveCurrentConversation() {
           title: state.currentConvTitle,
           workflow_name: cleanName,
           messages: cleanMessages,
+          agent_history: state.agentHistory,
         }),
       });
       if (!resp.ok) {
@@ -358,6 +362,7 @@ function startNewConversation() {
   state.currentConvId = null;
   state.currentConvTitle = "新对话";
   state.messages = [];
+  state.agentHistory = [];
   updateHeaderTitle();
   renderHistoryList();
   renderMessages();
@@ -454,6 +459,7 @@ function renderHistoryList() {
         state.currentConvId = null;
         state.currentConvTitle = "新对话";
         state.messages = [];
+        state.agentHistory = [];
         updateHeaderTitle();
         renderMessages();
       }
@@ -986,8 +992,33 @@ function updateComposerState() {
 
 function formatToolCallTag(name, params) {
   const args = params || {};
+  if (name === "update_node_params") {
+    return `修改节点参数 (#${args.node_id ?? ""})`;
+  }
+  if (name === "add_node") {
+    return `添加节点 (${args.type || ""})`;
+  }
+  if (name === "remove_nodes") {
+    const ids = Array.isArray(args.node_ids) ? args.node_ids.join(",") : "";
+    return `删除节点 (#${ids})`;
+  }
+  if (name === "connect_nodes") {
+    return `连接节点 (${args.origin_id}->${args.target_id})`;
+  }
+  if (name === "disconnect_input") {
+    return `断开连线 (#${args.node_id}[${args.input_slot}])`;
+  }
   if (name === "list_installed_plugins") {
     return `查看已装插件${args.keyword ? ` (${args.keyword})` : ""}`;
+  }
+  if (name === "list_plugin_files") {
+    return `浏览插件目录 (${args.plugin || ""})`;
+  }
+  if (name === "read_plugin_file") {
+    return `读取插件文件 (${args.plugin || ""}/${args.file_path || ""})`;
+  }
+  if (name === "fetch_webpage") {
+    return `访问网页 (${args.url || ""})`;
   }
   if (name === "search_models") {
     return `搜索模型 (${args.category || "all"}${args.keyword ? `: ${args.keyword}` : ""})`;
@@ -1071,6 +1102,7 @@ async function handleSend() {
       model: activeCfg.model,
       temperature: activeCfg.temperature ?? 0.2,
       history: priorHistory,
+      agentHistory: state.agentHistory,
       userText: text,
       userImages: images,
       workflow: beforeSnapshot,
@@ -1212,6 +1244,10 @@ async function handleSend() {
     streamingMsg.steps.forEach((s) => {
       if (s.status === "running") s.status = "done";
     });
+
+    if (Array.isArray(turnResult?.消息列表) && turnResult.消息列表.length > 0) {
+      state.agentHistory = turnResult.消息列表;
+    }
 
     if (turnResult?.结果) {
       const { reply, workflow } = turnResult.结果;

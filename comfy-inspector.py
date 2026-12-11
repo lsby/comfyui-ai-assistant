@@ -3,7 +3,12 @@ On-demand inspector for local ComfyUI models, LoRAs, and installed node schemas.
 Used by AI Assistant tool calling so large model libraries are searched rather than dumped into prompts.
 """
 import inspect
+import ipaddress
 import json
+import re
+import socket
+import urllib.parse
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -343,7 +348,7 @@ def get_node_schema(node_type: str) -> Dict[str, Any]:
 
 
 def validate_workflow(workflow: Any, original_workflow: Any = None) -> Dict[str, Any]:
-    """Validate workflow structure and verify newly added node types exist in local ComfyUI."""
+    """Strictly validate workflow structure, node types, slot bounds, and bidirectional link consistency."""
     if not isinstance(workflow, dict):
         return {"valid": False, "error": "workflow 必须是一个 JSON 对象"}
 
@@ -360,14 +365,14 @@ def validate_workflow(workflow: Any, original_workflow: Any = None) -> Dict[str,
             if isinstance(orig_node, dict) and isinstance(orig_node.get("type"), str):
                 original_types.add(orig_node["type"])
 
-    node_ids = set()
-    missing_types: List[str] = []
-
     try:
         import nodes as comfy_nodes
         mappings = getattr(comfy_nodes, "NODE_CLASS_MAPPINGS", {})
     except Exception:
         mappings = {}
+
+    node_map: Dict[Any, Dict[str, Any]] = {}
+    missing_types: List[str] = []
 
     for idx, n in enumerate(wf_nodes):
         if not isinstance(n, dict):
@@ -375,11 +380,13 @@ def validate_workflow(workflow: Any, original_workflow: Any = None) -> Dict[str,
         nid = n.get("id")
         if nid is None:
             return {"valid": False, "error": f"nodes[{idx}] 缺少 id"}
-        node_ids.add(nid)
+        if nid in node_map:
+            return {"valid": False, "error": f"存在重复的节点 id={nid}"}
+        node_map[nid] = n
+
         ntype = n.get("type")
         if not ntype or not isinstance(ntype, str):
             return {"valid": False, "error": f"节点 id={nid} 缺少有效的 type"}
-        # Allow frontend-only nodes and any node types already present in the original workflow
         if (
             mappings
             and ntype not in mappings
@@ -395,14 +402,263 @@ def validate_workflow(workflow: Any, original_workflow: Any = None) -> Dict[str,
             "error": f"以下节点类型在本地 ComfyUI 中不存在: {', '.join(uniq)}。请先调用 search_nodes 搜索真实存在的节点名，或保持原节点类型不变。",
         }
 
+    link_map: Dict[Any, List[Any]] = {}
     for idx, link in enumerate(wf_links):
         if not isinstance(link, list) or len(link) < 5:
-            return {"valid": False, "error": f"links[{idx}] 格式错误，应为 [link_id, origin_id, origin_slot, target_id, target_slot, type]"}
-        origin_id, target_id = link[1], link[3]
-        if origin_id not in node_ids or target_id not in node_ids:
-            return {"valid": False, "error": f"links[{idx}] 引用了不存在的节点 id (origin={origin_id}, target={target_id})"}
+            return {
+                "valid": False,
+                "error": f"links[{idx}] 格式错误，应为 [link_id, origin_id, origin_slot, target_id, target_slot, type]",
+            }
+        link_id, origin_id, origin_slot, target_id, target_slot = link[0], link[1], link[2], link[3], link[4]
+        if link_id in link_map:
+            return {"valid": False, "error": f"存在重复的 link_id={link_id} (links[{idx}])"}
+        link_map[link_id] = link
+
+        origin_node = node_map.get(origin_id)
+        target_node = node_map.get(target_id)
+        if origin_node is None or target_node is None:
+            return {
+                "valid": False,
+                "error": f"links[{idx}] (link_id={link_id}) 引用了不存在的节点 (origin_id={origin_id}, target_id={target_id})",
+            }
+
+        origin_outputs = origin_node.get("outputs")
+        if isinstance(origin_outputs, list):
+            if not isinstance(origin_slot, int) or origin_slot < 0 or origin_slot >= len(origin_outputs):
+                return {
+                    "valid": False,
+                    "error": f"links[{idx}] 的源插槽 origin_slot={origin_slot} 超出节点 id={origin_id} ({origin_node.get('type')}) 的输出插槽范围 (0..{len(origin_outputs) - 1})",
+                }
+            out_links = origin_outputs[origin_slot].get("links")
+            if isinstance(out_links, list) and link_id not in out_links:
+                return {
+                    "valid": False,
+                    "error": f"节点 id={origin_id} ({origin_node.get('type')}) 的 outputs[{origin_slot}].links 缺少 link_id={link_id}",
+                }
+
+        target_inputs = target_node.get("inputs")
+        if isinstance(target_inputs, list):
+            if not isinstance(target_slot, int) or target_slot < 0 or target_slot >= len(target_inputs):
+                return {
+                    "valid": False,
+                    "error": f"links[{idx}] 的目标插槽 target_slot={target_slot} 超出节点 id={target_id} ({target_node.get('type')}) 的输入插槽范围 (0..{len(target_inputs) - 1})",
+                }
+            in_link = target_inputs[target_slot].get("link")
+            if in_link != link_id:
+                return {
+                    "valid": False,
+                    "error": f"节点 id={target_id} ({target_node.get('type')}) 的 inputs[{target_slot}].link 应为 {link_id}，实际为 {in_link}",
+                }
+
+    # Check for dangling link references inside node inputs
+    for nid, n in node_map.items():
+        inputs = n.get("inputs")
+        if isinstance(inputs, list):
+            for slot_idx, inp in enumerate(inputs):
+                if isinstance(inp, dict) and inp.get("link") is not None and inp.get("link") not in link_map:
+                    return {
+                        "valid": False,
+                        "error": f"节点 id={nid} ({n.get('type')}) 的 inputs[{slot_idx}].link={inp.get('link')} 在 links 数组中不存在",
+                    }
 
     return {"valid": True}
+
+
+_SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv", "venv", "conversations", ".pytest_cache"}
+_SENSITIVE_FILENAMES = {"config.json", ".env", ".env.local"}
+
+
+def _find_plugin_dir(plugin: str) -> Optional[Path]:
+    name = (plugin or "").strip()
+    if not name or "/" in name or "\\" in name or ".." in name:
+        return None
+    for cdir in _get_custom_nodes_dirs():
+        candidate = (cdir / name).resolve()
+        if candidate.is_dir() and candidate.parent == cdir.resolve():
+            return candidate
+    return None
+
+
+def list_plugin_files(plugin: str, subdir: str = "", limit: int = 60) -> Dict[str, Any]:
+    plugin_dir = _find_plugin_dir(plugin)
+    if plugin_dir is None:
+        return {"error": f"未找到插件目录 '{plugin}'，请先调用 list_installed_plugins 确认准确插件名。"}
+
+    limit = max(1, min(120, int(limit or 60)))
+    sub = (subdir or "").strip().lstrip("/\\")
+    target_dir = (plugin_dir / sub).resolve() if sub else plugin_dir
+    try:
+        target_dir.relative_to(plugin_dir)
+    except ValueError:
+        return {"error": "非法路径：禁止访问插件目录之外的路径"}
+
+    if not target_dir.is_dir():
+        return {"error": f"子目录 '{subdir}' 不存在"}
+
+    files: List[str] = []
+    truncated = False
+
+    def _walk(cur: Path, depth: int) -> None:
+        nonlocal truncated
+        if depth > 4 or len(files) >= limit:
+            if len(files) >= limit:
+                truncated = True
+            return
+        try:
+            entries = sorted(cur.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))
+        except Exception:
+            return
+        for entry in entries:
+            if len(files) >= limit:
+                truncated = True
+                return
+            if entry.name.startswith(".") and entry.name.lower() != ".gitignore":
+                continue
+            if entry.is_dir():
+                if entry.name in _SKIP_DIRS:
+                    continue
+                _walk(entry, depth + 1)
+            else:
+                if entry.name.lower() in _SENSITIVE_FILENAMES:
+                    continue
+                rel = entry.relative_to(plugin_dir).as_posix()
+                files.append(rel)
+
+    _walk(target_dir, 0)
+    return {
+        "plugin": plugin,
+        "subdir": sub,
+        "returned": len(files),
+        "truncated": truncated,
+        "files": files,
+    }
+
+
+def read_plugin_file(
+    plugin: str,
+    file_path: str,
+    start_line: int = 1,
+    end_line: int = 120,
+) -> Dict[str, Any]:
+    plugin_dir = _find_plugin_dir(plugin)
+    if plugin_dir is None:
+        return {"error": f"未找到插件目录 '{plugin}'"}
+
+    rel_raw = (file_path or "").strip().lstrip("/\\")
+    if not rel_raw:
+        return {"error": "file_path 不能为空"}
+
+    target = (plugin_dir / rel_raw).resolve()
+    try:
+        rel_path = target.relative_to(plugin_dir)
+    except ValueError:
+        return {"error": "非法路径：禁止读取插件目录之外的文件"}
+
+    if any(part in _SKIP_DIRS for part in rel_path.parts) or target.name.lower() in _SENSITIVE_FILENAMES:
+        return {"error": "该文件属于受保护或忽略目录，禁止读取"}
+
+    if not target.is_file():
+        return {"error": f"文件 '{file_path}' 不存在"}
+
+    start = max(1, int(start_line or 1))
+    end = max(start, min(start + 149, int(end_line or (start + 119))))
+
+    try:
+        if target.stat().st_size > 1024 * 1024:
+            return {"error": "文件超过 1MB，请改读其他源码或文档文件"}
+        raw_lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+    except Exception as exc:
+        return {"error": f"读取文件失败: {exc}"}
+
+    total_lines = len(raw_lines)
+    sliced = raw_lines[start - 1 : end]
+    numbered = [f"{start + i}: {line}" for i, line in enumerate(sliced)]
+    content = "\n".join(numbered)
+    if len(content) > 12000:
+        content = content[:12000] + "\n... (内容过长已截断，请缩小行号范围)"
+
+    return {
+        "plugin": plugin,
+        "file_path": rel_path.as_posix(),
+        "start_line": start,
+        "end_line": min(end, total_lines),
+        "total_lines": total_lines,
+        "content": content,
+    }
+
+
+class _HTMLTextExtractor(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self._skip_depth = 0
+        self._chunks: List[str] = []
+
+    def handle_starttag(self, tag: str, attrs: List[Any]) -> None:
+        t = tag.lower()
+        if t in ("script", "style", "noscript", "svg", "head"):
+            self._skip_depth += 1
+        elif self._skip_depth == 0 and t in ("p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "blockquote"):
+            self._chunks.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in ("script", "style", "noscript", "svg", "head") and self._skip_depth > 0:
+            self._skip_depth -= 1
+        elif self._skip_depth == 0 and t in ("p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "blockquote"):
+            self._chunks.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth == 0 and data:
+            self._chunks.append(data)
+
+    def get_text(self) -> str:
+        raw = "".join(self._chunks)
+        raw = re.sub(r"[ \t]+", " ", raw)
+        raw = re.sub(r"\n{3,}", "\n\n", raw)
+        return raw.strip()
+
+
+def validate_public_url(url: str) -> Optional[str]:
+    try:
+        parsed = urllib.parse.urlparse((url or "").strip())
+    except Exception:
+        return "URL 解析失败"
+
+    if parsed.scheme not in ("http", "https"):
+        return "仅支持 http 或 https 协议"
+    host = parsed.hostname
+    if not host:
+        return "URL 缺少主机名"
+    if host.lower() in ("localhost", "localhost.localdomain"):
+        return "出于安全限制，禁止访问本机或内网地址"
+
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except Exception as exc:
+        return f"域名解析失败: {exc}"
+
+    for info in infos:
+        ip_str = info[4][0]
+        try:
+            ip_obj = ipaddress.ip_address(ip_str)
+            if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
+                return f"出于安全限制，禁止访问内网/保留 IP ({ip_str})"
+        except ValueError:
+            return f"无效的 IP 地址: {ip_str}"
+
+    return None
+
+
+def html_to_clean_text(raw_text: str, content_type: str) -> str:
+    if "html" in (content_type or "").lower():
+        parser = _HTMLTextExtractor()
+        try:
+            parser.feed(raw_text)
+            parser.close()
+            return parser.get_text()
+        except Exception:
+            pass
+    return raw_text
 
 
 def execute_tool(name: str, raw_arguments: str) -> str:
