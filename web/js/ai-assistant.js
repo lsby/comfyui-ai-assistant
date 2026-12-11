@@ -445,6 +445,8 @@ function renderHistoryList() {
     delBtn.textContent = "🗑";
     delBtn.onclick = async (e) => {
       e.stopPropagation();
+      const label = conv.title || "未命名对话";
+      if (!confirm(`确定要删除对话「${label}」吗？删除后无法恢复。`)) return;
       await fetch(`/ai-assistant/conversations/${encodeURIComponent(conv.id)}`, {
         method: "DELETE",
       });
@@ -597,6 +599,153 @@ function updateWorkflowBadge() {
   const { cleanName, nodeCount } = getActiveWorkflowInfo();
   state.wfBadgeEl.textContent = `${cleanName} · ${nodeCount} 个节点`;
   state.wfBadgeEl.title = cleanName;
+}
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function normalizeDisplayText(raw) {
+  let text = String(raw || "");
+  // Convert literal escaped \n when the model double-escaped newlines inside JSON tool args
+  if (text.includes("\\n")) {
+    text = text.replace(/\\n/g, "\n").replace(/\\t/g, "  ");
+  }
+  return text;
+}
+
+function renderInlineMarkdown(escapedLine) {
+  const codeSpans = [];
+  let s = escapedLine.replace(/`([^`]+)`/g, (_, code) => {
+    const idx = codeSpans.length;
+    codeSpans.push(`<code>${code}</code>`);
+    return `\u0000CODE${idx}\u0000`;
+  });
+
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+
+  return s.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeSpans[Number(idx)] || "");
+}
+
+function renderMarkdownHtml(rawText) {
+  const text = normalizeDisplayText(rawText);
+  if (!text.trim()) return "";
+
+  const codeBlocks = [];
+  const withPlaceholders = text.replace(/```([a-zA-Z0-9_-]*)\n?([\s\S]*?)```/g, (_, _lang, code) => {
+    const idx = codeBlocks.length;
+    codeBlocks.push(`<pre><code>${escapeHtml(code.replace(/\n$/, ""))}</code></pre>`);
+    return `\n\u0000BLOCK${idx}\u0000\n`;
+  });
+
+  const lines = withPlaceholders.split(/\r?\n/);
+  const out = [];
+  let listType = null; // "ul" | "ol"
+  let paraLines = [];
+
+  const flushPara = () => {
+    if (paraLines.length > 0) {
+      out.push(`<p>${paraLines.map((l) => renderInlineMarkdown(escapeHtml(l))).join("<br/>")}</p>`);
+      paraLines = [];
+    }
+  };
+  const closeList = () => {
+    if (listType) {
+      out.push(`</${listType}>`);
+      listType = null;
+    }
+  };
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+
+    const blockMatch = trimmed.match(/^\u0000BLOCK(\d+)\u0000$/);
+    if (blockMatch) {
+      flushPara();
+      closeList();
+      out.push(codeBlocks[Number(blockMatch[1])] || "");
+      continue;
+    }
+
+    if (!trimmed) {
+      flushPara();
+      closeList();
+      continue;
+    }
+
+    if (/^---+$/.test(trimmed)) {
+      flushPara();
+      closeList();
+      out.push("<hr/>");
+      continue;
+    }
+
+    const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (hMatch) {
+      flushPara();
+      closeList();
+      const lvl = hMatch[1].length;
+      out.push(`<h${lvl}>${renderInlineMarkdown(escapeHtml(hMatch[2]))}</h${lvl}>`);
+      continue;
+    }
+
+    const bqMatch = trimmed.match(/^>\s?(.*)$/);
+    if (bqMatch) {
+      flushPara();
+      closeList();
+      out.push(`<blockquote>${renderInlineMarkdown(escapeHtml(bqMatch[1]))}</blockquote>`);
+      continue;
+    }
+
+    const ulMatch = trimmed.match(/^[-*]\s+(.+)$/);
+    if (ulMatch) {
+      flushPara();
+      if (listType !== "ul") {
+        closeList();
+        listType = "ul";
+        out.push("<ul>");
+      }
+      out.push(`<li>${renderInlineMarkdown(escapeHtml(ulMatch[1]))}</li>`);
+      continue;
+    }
+
+    const olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+    if (olMatch) {
+      flushPara();
+      if (listType !== "ol") {
+        closeList();
+        listType = "ol";
+        out.push("<ol>");
+      }
+      out.push(`<li>${renderInlineMarkdown(escapeHtml(olMatch[1]))}</li>`);
+      continue;
+    }
+
+    closeList();
+    paraLines.push(line);
+  }
+
+  flushPara();
+  closeList();
+  return out.join("");
+}
+
+function setMessageTextContent(msg, el) {
+  if (!el) return;
+  const fallback = msg.isStreaming ? "正在生成最终回复..." : "";
+  const raw = msg.content || fallback;
+  if (msg.role === "assistant") {
+    el.classList.add("aia-md");
+    el.innerHTML = renderMarkdownHtml(raw);
+  } else {
+    el.textContent = raw;
+  }
 }
 
 function extractPartialReplyFromJsonArgs(rawArgs) {
@@ -753,7 +902,7 @@ function renderMessages() {
 
     const textNode = document.createElement("div");
     textNode.className = "aia-msg-text";
-    textNode.textContent = msg.content || (msg.isStreaming ? "正在生成最终回复..." : "");
+    setMessageTextContent(msg, textNode);
     msg._textEl = textNode;
     bubble.appendChild(textNode);
 
@@ -812,7 +961,7 @@ function renderMessages() {
 
 function updateStreamingMessageDOM(msg) {
   if (msg._textEl) {
-    msg._textEl.textContent = msg.content || (msg.isStreaming ? "正在生成最终回复..." : "");
+    setMessageTextContent(msg, msg._textEl);
   }
   if (msg._actContainer && msg._actContainer.parentElement) {
     const nextAct = createActivityElement(msg);
@@ -837,11 +986,15 @@ function updateComposerState() {
 
 function formatToolCallTag(name, params) {
   const args = params || {};
+  if (name === "list_installed_plugins") {
+    return `查看已装插件${args.keyword ? ` (${args.keyword})` : ""}`;
+  }
   if (name === "search_models") {
     return `搜索模型 (${args.category || "all"}${args.keyword ? `: ${args.keyword}` : ""})`;
   }
   if (name === "search_nodes") {
-    return `搜索节点 (${args.keyword || ""})`;
+    const scope = [args.plugin, args.keyword].filter(Boolean).join(" · ");
+    return `搜索节点 (${scope || "全部"})`;
   }
   if (name === "get_node_schema") {
     return `查看节点 (${args.node_type || ""})`;

@@ -12,8 +12,9 @@ const SYSTEM_PROMPT = `你是一个专业的 ComfyUI 工作流编辑智能体。
 用户会给你当前的 ComfyUI 工作流 JSON（LiteGraph 格式，包含 nodes、links、groups 等字段）以及他的修改要求。
 
 你可以使用工具按需查询用户本地 ComfyUI 环境：
+- list_installed_plugins：列出用户本地 custom_nodes 目录下已安装的插件包及其各自提供的节点数量。
 - search_models：按类别和关键词搜索本地已安装的模型（checkpoints、loras、vae、upscale_models、controlnet 等）。当用户要求更换底模、添加 LoRA、更换放大模型时，必须先调用此工具确认本地真实存在的文件名，绝对不要凭空猜测文件名。
-- search_nodes：搜索本地已安装的节点类型（含自定义节点）。
+- search_nodes：按关键词或所属插件名（plugin）搜索本地已安装的节点类型（含自定义节点）。
 - get_node_schema：查看指定节点的输入输出插槽和参数结构，新增节点或连线前请先确认。
 
 修改规则：
@@ -59,11 +60,30 @@ const searchModelsTool = 智能体工具.创建({
   },
 })
 
+const listInstalledPluginsTool = 智能体工具.创建({
+  名称: 'list_installed_plugins',
+  描述: '列出用户本地 ComfyUI/custom_nodes 目录下已安装的插件（扩展包）及其各自提供的节点数量。',
+  参数Schema: z.object({
+    keyword: z.string().optional().describe('可选的插件名过滤关键词，留空则列出全部已安装插件'),
+  }),
+  返回值Schema: 工具通用返回Schema,
+  实现: async (params) => {
+    try {
+      const data = await postToolJson('/ai-assistant/tools/list-plugins', params)
+      if (data.error) return { 结果: '失败', 错误信息: String(data.error) }
+      return { 结果: '成功', 数据: data }
+    } catch (err) {
+      return { 结果: '失败', 错误信息: err instanceof Error ? err.message : String(err) }
+    }
+  },
+})
+
 const searchNodesTool = 智能体工具.创建({
   名称: 'search_nodes',
-  描述: '按关键词搜索用户本地 ComfyUI 已安装的节点类型（包括原生节点和第三方自定义节点）。',
+  描述: '按关键词或所属插件名搜索用户本地 ComfyUI 已安装的节点类型（包括原生节点和第三方自定义节点）。',
   参数Schema: z.object({
-    keyword: z.string().describe('节点英文类名、显示名或分类关键词'),
+    keyword: z.string().optional().describe('节点英文类名、显示名或分类关键词；若指定了 plugin 可留空'),
+    plugin: z.string().optional().describe('可选，按所属插件目录名过滤，如 comfyui-kjnodes、rgthree-comfy 或 builtin'),
     limit: z.number().int().min(1).max(40).optional().describe('最多返回条数，默认 20'),
   }),
   返回值Schema: 工具通用返回Schema,
@@ -155,7 +175,7 @@ export async function runWorkflowAgentTurn(opts: RunTurnOptions) {
   })
 
   const agent = new 智能体({
-    工具列表: [searchModelsTool, searchNodesTool, getNodeSchemaTool],
+    工具列表: [listInstalledPluginsTool, searchModelsTool, searchNodesTool, getNodeSchemaTool],
     系统提示词: SYSTEM_PROMPT,
     最大校验重试次数: 3,
     最大循环轮次: 12,

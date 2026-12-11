@@ -256,6 +256,17 @@ def register_api_routes(app: web.Application, config_manager, history_manager, c
         )
         return web.json_response(res)
 
+    @routes.post("/ai-assistant/tools/list-plugins")
+    async def api_list_plugins(request: web.Request) -> web.Response:
+        if not comfy_inspector:
+            return web.json_response({"error": "comfy_inspector not available"}, status=500)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        res = comfy_inspector.list_installed_plugins(keyword=str(body.get("keyword") or ""))
+        return web.json_response(res)
+
     @routes.post("/ai-assistant/tools/search-nodes")
     async def api_search_nodes(request: web.Request) -> web.Response:
         if not comfy_inspector:
@@ -263,6 +274,7 @@ def register_api_routes(app: web.Application, config_manager, history_manager, c
         body = await request.json()
         res = comfy_inspector.search_nodes(
             keyword=str(body.get("keyword") or ""),
+            plugin=str(body.get("plugin") or ""),
             limit=int(body.get("limit") or 20),
         )
         return web.json_response(res)

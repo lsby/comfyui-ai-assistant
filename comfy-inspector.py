@@ -2,8 +2,10 @@
 On-demand inspector for local ComfyUI models, LoRAs, and installed node schemas.
 Used by AI Assistant tool calling so large model libraries are searched rather than dumped into prompts.
 """
+import inspect
 import json
-from typing import Any, Dict, List
+from pathlib import Path
+from typing import Any, Dict, List, Optional
 
 
 COMMON_MODEL_CATEGORIES = [
@@ -54,9 +56,28 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "list_installed_plugins",
+            "description": (
+                "列出用户本地 ComfyUI/custom_nodes 目录下已安装的插件（扩展包）及其各自提供的节点数量。"
+                "当用户询问装了哪些插件、或想确认某个插件是否已安装时调用。"
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "keyword": {
+                        "type": "string",
+                        "description": "可选的插件名过滤关键词，留空则列出全部已安装插件。",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "search_nodes",
             "description": (
-                "按关键词搜索用户本地 ComfyUI 已安装的节点类型（包括原生节点和第三方自定义节点）。"
+                "按关键词或所属插件名搜索用户本地 ComfyUI 已安装的节点类型（包括原生节点和第三方自定义节点）。"
                 "当需要新增节点但不确定准确节点 type 名称时调用。"
             ),
             "parameters": {
@@ -64,14 +85,17 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
                 "properties": {
                     "keyword": {
                         "type": "string",
-                        "description": "节点英文类名、中文/英文显示名或分类关键词（支持空格分隔）。",
+                        "description": "节点英文类名、中文/英文显示名或分类关键词（支持空格分隔）。若指定了 plugin 可留空。",
+                    },
+                    "plugin": {
+                        "type": "string",
+                        "description": "可选，按所属插件目录名过滤（如 comfyui-kjnodes、rgthree-comfy，或 builtin 表示内置节点）。",
                     },
                     "limit": {
                         "type": "integer",
                         "description": "最多返回条数，默认 20，最大 40。",
                     },
                 },
-                "required": ["keyword"],
             },
         },
     },
@@ -145,7 +169,75 @@ def search_models(category: str = "all", keyword: str = "", limit: int = 25) -> 
     }
 
 
-def search_nodes(keyword: str = "", limit: int = 20) -> Dict[str, Any]:
+def _get_custom_nodes_dirs() -> List[Path]:
+    dirs: List[Path] = []
+    try:
+        import folder_paths
+        for p in folder_paths.get_folder_paths("custom_nodes") or []:
+            path_obj = Path(p).resolve()
+            if path_obj.is_dir() and path_obj not in dirs:
+                dirs.append(path_obj)
+    except Exception:
+        pass
+
+    fallback = Path(__file__).resolve().parent.parent
+    if fallback.is_dir() and fallback not in dirs:
+        dirs.append(fallback)
+    return dirs
+
+
+def _resolve_node_plugin(cls: Any, custom_dirs: List[Path]) -> str:
+    try:
+        file_path = Path(inspect.getfile(cls)).resolve()
+        for cdir in custom_dirs:
+            try:
+                rel = file_path.relative_to(cdir)
+                if rel.parts:
+                    return rel.parts[0]
+            except ValueError:
+                continue
+    except Exception:
+        pass
+    return "builtin"
+
+
+def list_installed_plugins(keyword: str = "") -> Dict[str, Any]:
+    custom_dirs = _get_custom_nodes_dirs()
+    plugin_counts: Dict[str, int] = {}
+
+    for cdir in custom_dirs:
+        try:
+            for entry in cdir.iterdir():
+                if entry.is_dir() and not entry.name.startswith(".") and entry.name != "__pycache__":
+                    plugin_counts.setdefault(entry.name, 0)
+        except Exception:
+            pass
+
+    try:
+        import nodes
+        mappings = getattr(nodes, "NODE_CLASS_MAPPINGS", {})
+        for cls in mappings.values():
+            pname = _resolve_node_plugin(cls, custom_dirs)
+            if pname != "builtin":
+                plugin_counts[pname] = plugin_counts.get(pname, 0) + 1
+    except Exception:
+        pass
+
+    keywords = [k.strip().lower() for k in (keyword or "").split() if k.strip()]
+    items = [
+        {"plugin": name, "node_count": count}
+        for name, count in sorted(plugin_counts.items(), key=lambda x: (-x[1], x[0].lower()))
+        if _match_keywords(name, keywords)
+    ]
+
+    return {
+        "keyword": keyword,
+        "total": len(items),
+        "items": items,
+    }
+
+
+def search_nodes(keyword: str = "", plugin: str = "", limit: int = 20) -> Dict[str, Any]:
     try:
         import nodes
     except Exception as exc:
@@ -153,6 +245,8 @@ def search_nodes(keyword: str = "", limit: int = 20) -> Dict[str, Any]:
 
     limit = max(1, min(40, int(limit or 20)))
     keywords = [k.strip().lower() for k in (keyword or "").split() if k.strip()]
+    plugin_filter = (plugin or "").strip().lower()
+    custom_dirs = _get_custom_nodes_dirs()
 
     mappings = getattr(nodes, "NODE_CLASS_MAPPINGS", {})
     display_mappings = getattr(nodes, "NODE_DISPLAY_NAME_MAPPINGS", {})
@@ -160,9 +254,13 @@ def search_nodes(keyword: str = "", limit: int = 20) -> Dict[str, Any]:
     results: List[Dict[str, str]] = []
     total_matched = 0
     for node_type, cls in mappings.items():
+        node_plugin = _resolve_node_plugin(cls, custom_dirs)
+        if plugin_filter and plugin_filter not in node_plugin.lower():
+            continue
+
         display_name = str(display_mappings.get(node_type, node_type))
         category = str(getattr(cls, "CATEGORY", ""))
-        combined = f"{node_type} {display_name} {category}"
+        combined = f"{node_type} {display_name} {category} {node_plugin}"
         if _match_keywords(combined, keywords):
             total_matched += 1
             if len(results) < limit:
@@ -170,10 +268,12 @@ def search_nodes(keyword: str = "", limit: int = 20) -> Dict[str, Any]:
                     "type": node_type,
                     "display_name": display_name,
                     "category": category,
+                    "plugin": node_plugin,
                 })
 
     return {
         "keyword": keyword,
+        "plugin": plugin,
         "total_matched": total_matched,
         "returned": len(results),
         "items": results,
@@ -313,7 +413,9 @@ def execute_tool(name: str, raw_arguments: str) -> str:
     except Exception:
         args = {}
 
-    if name == "search_models":
+    if name == "list_installed_plugins":
+        res = list_installed_plugins(keyword=str(args.get("keyword") or ""))
+    elif name == "search_models":
         res = search_models(
             category=str(args.get("category") or "all"),
             keyword=str(args.get("keyword") or ""),
@@ -322,6 +424,7 @@ def execute_tool(name: str, raw_arguments: str) -> str:
     elif name == "search_nodes":
         res = search_nodes(
             keyword=str(args.get("keyword") or ""),
+            plugin=str(args.get("plugin") or ""),
             limit=int(args.get("limit") or 20),
         )
     elif name == "get_node_schema":

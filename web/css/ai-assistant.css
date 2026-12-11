@@ -436,6 +436,97 @@ div:has(> .aia-sidebar-root) {
   border: 1px solid rgba(255, 255, 255, 0.08);
   color: #e4e4e7;
   border-bottom-left-radius: 4px;
+  white-space: normal;
+}
+
+/* Markdown styles inside assistant bubble */
+.aia-md {
+  line-height: 1.6;
+  font-size: 13px;
+}
+
+.aia-md p {
+  margin: 0 0 8px;
+}
+
+.aia-md p:last-child {
+  margin-bottom: 0;
+}
+
+.aia-md h1,
+.aia-md h2,
+.aia-md h3,
+.aia-md h4 {
+  margin: 10px 0 6px;
+  font-weight: 600;
+  color: #f4f4f5;
+  line-height: 1.35;
+}
+
+.aia-md h1 { font-size: 15.5px; }
+.aia-md h2 { font-size: 14.5px; }
+.aia-md h3,
+.aia-md h4 { font-size: 13.5px; }
+
+.aia-md ul,
+.aia-md ol {
+  margin: 4px 0 8px;
+  padding-left: 20px;
+}
+
+.aia-md li {
+  margin: 2px 0;
+}
+
+.aia-md code {
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: #93c5fd;
+}
+
+.aia-md pre {
+  background: rgba(0, 0, 0, 0.42);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px;
+  padding: 8px 10px;
+  overflow-x: auto;
+  margin: 6px 0 8px;
+}
+
+.aia-md pre code {
+  background: none;
+  border: none;
+  padding: 0;
+  color: #e4e4e7;
+  font-size: 12px;
+}
+
+.aia-md blockquote {
+  margin: 6px 0;
+  padding: 4px 10px;
+  border-left: 3px solid #3b82f6;
+  background: rgba(59, 130, 246, 0.08);
+  color: #d4d4d8;
+  border-radius: 0 6px 6px 0;
+}
+
+.aia-md hr {
+  border: none;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  margin: 8px 0;
+}
+
+.aia-md a {
+  color: #60a5fa;
+  text-decoration: none;
+}
+
+.aia-md a:hover {
+  text-decoration: underline;
 }
 
 .aia-msg.error .aia-msg-bubble {
