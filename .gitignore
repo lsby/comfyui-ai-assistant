@@ -1,0 +1,18 @@
+# Secrets & local user data
+config.json
+conversations/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Node dependencies (compiled bundle is committed in web/lib/ai-agent-bundle.js)
+agent-bundle/node_modules/
+agent-bundle/package-lock.json
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
